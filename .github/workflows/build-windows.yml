@@ -1,0 +1,86 @@
+name: Build LuxDrum
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ---------- Windows: VST3 + Standalone (.exe) ----------
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ใช้ Visual Studio รุ่นไหนก็ได้ที่มีในเครื่อง (ไม่ผูกกับ VS 2022)
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $vst3 = Get-ChildItem build -Recurse -Directory -Filter "LuxDrum.vst3" | Select-Object -First 1
+          $exe  = Get-ChildItem build -Recurse -File -Filter "LuxDrum.exe" | Where-Object { $_.FullName -match "Standalone" } | Select-Object -First 1
+          if (-not $vst3 -or -not $exe) { Write-Error "Build output not found"; exit 1 }
+          Copy-Item -Recurse $vst3.FullName out/
+          Copy-Item $exe.FullName out/
+          Copy-Item README.md out/
+          Get-ChildItem out -Recurse | Select-Object FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LuxDrum-Windows
+          path: out
+
+  # ---------- Linux: build + automated tests ----------
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev \
+            libxrender-dev libgl1-mesa-dev xvfb
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLUXDRUM_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Run tests
+        run: |
+          mkdir -p shots
+          xvfb-run -a "$(find build -type f -name LuxDrumTests -perm -u+x | head -1)" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LuxDrum-UI-Snapshot
+          path: shots
+
+  # ---------- macOS: VST3 + Standalone (.app) ----------
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build --config Release -- -quiet
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp -R "$(find build -type d -name LuxDrum.vst3 -path '*Release*' | head -1)" out/
+          cp -R "$(find build -type d -name LuxDrum.app -path '*Release*' | head -1)" out/
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LuxDrum-macOS
+          path: out
